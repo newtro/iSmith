@@ -1,4 +1,4 @@
-import SignInSync
+@testable import SignInSync
 import WebKit
 import XCTest
 
@@ -129,6 +129,9 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(pSID, "v2", "precondition: Personal is signed in to Google")
         XCTAssertEqual(bMS, "m1", "precondition: the second Contoso space is signed in")
 
+        // A real sign-out leaves the provider's other cookies behind (Google's NID, Microsoft's fpc).
+        await p.httpCookieStore.setCookie(cookie("NID", "n1", ".google.com", expires: hour))
+        await b.httpCookieStore.setCookie(cookie("fpc", "f1", "login.microsoftonline.com", expires: hour, secure: true))
         let probes: Set<String> = ["SID", "LSID", "__Host-GAPS", "HSID", "SSID"]
         for c in await p.httpCookieStore.allCookies() where probes.contains(c.name) {
             await p.httpCookieStore.deleteCookie(c)
@@ -146,5 +149,52 @@ final class SharingTests: XCTestCase {
         let leftovers = saved.entries.values.flatMap(\.cookies)
             .filter { $0.value != "" && ($0.name.contains("ismith_probe") || probes.contains($0.name) || $0.name == "ESTSAUTHPERSISTENT") }
         check(leftovers.isEmpty, "Vault on disk holds no probe cookies after cleanup")
+    }
+
+    /// WebKit's tracking prevention wipes every google.com cookie in a space where Google is only
+    /// loaded from other sites. That wipe used to spread as a sign-out and sign Gmail out in every
+    /// space; now the wiped space gets the sign-in back and the others keep it.
+    func testTrackingPreventionWipeIsNotASignOut() async {
+        let (m, t, _, p) = await openSpaces()
+        await m.httpCookieStore.setCookie(cookie("SID", "v1", ".google.com", expires: hour))
+        await m.httpCookieStore.setCookie(cookie("LSID", "s1", "accounts.google.com", expires: hour, secure: true, httpOnly: true))
+        await m.httpCookieStore.setCookie(cookie("ESTSAUTHPERSISTENT", "m1", "login.microsoftonline.com", expires: hour, secure: true, httpOnly: true))
+        await settle()
+        let pSID = await valueOf(p, "SID")
+        XCTAssertEqual(pSID, "v1", "precondition: Personal is signed in to Google")
+        await p.httpCookieStore.setCookie(cookie("NID", "n1", ".google.com", expires: hour))
+
+        // What ITP does: every cookie on every google.com domain in Personal goes.
+        for c in await p.httpCookieStore.allCookies() where c.domain.hasSuffix("google.com") {
+            await p.httpCookieStore.deleteCookie(c)
+        }
+        await settle()
+        check(await valueOf(m, "SID") == "v1", "A tracking-prevention wipe in Personal doesn't sign Contoso out")
+        check(await valueOf(t, "LSID") == "s1", "A tracking-prevention wipe in Personal doesn't sign Fabrikam out")
+        check(await valueOf(p, "SID") == "v1", "Personal gets the shared Google sign-in back")
+        check(await valueOf(p, "LSID") == "s1", "Personal gets its host-only Google cookie back")
+        let vault = fx.vault.records(for: fx.config.shared["google"]!)?.first { $0.name == "SID" }?.value
+        check(vault == "v1", "The vault keeps the Google sign-in")
+
+        // After the wipe a real sign-out in Personal still spreads.
+        await p.httpCookieStore.setCookie(cookie("NID", "n2", ".google.com", expires: hour))
+        for c in await p.httpCookieStore.allCookies() where c.name == "SID" || c.name == "LSID" {
+            await p.httpCookieStore.deleteCookie(c)
+        }
+        await settle()
+        check(await valueOf(m, "SID") == nil, "A later sign-out in Personal still spreads to Contoso")
+    }
+
+    func testWasPurgedNeedsTheWholeProviderGone() {
+        let google = ProviderDef.builtIns.first { $0.id == "google" }!
+        let sid = CookieRecord(cookie("SID", "v", ".google.com", expires: hour))
+        let base = [sid.key: sid]
+        let nid = cookie("NID", "n", ".google.com", expires: hour)
+        let other = cookie("x", "y", "example.com", expires: hour)
+        XCTAssertTrue(CookieSync.wasPurged(google, base: base, current: [:], all: [other]))
+        XCTAssertFalse(CookieSync.wasPurged(google, base: base, current: [:], all: [nid, other]), "sign-out leaves NID")
+        XCTAssertFalse(CookieSync.wasPurged(google, base: [:], current: [:], all: []), "nothing was signed in")
+        let expired = CookieRecord(cookie("SID", "v", ".google.com", expires: Date().addingTimeInterval(-60)))
+        XCTAssertFalse(CookieSync.wasPurged(google, base: [expired.key: expired], current: [:], all: []), "expiry isn't a purge")
     }
 }

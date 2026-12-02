@@ -38,6 +38,10 @@ final class FuzzTests: XCTestCase {
                       ("buid", "login.microsoftonline.com", true, false)],
         "github": [("user_session", "github.com", true, false), ("logged_in", ".github.com", true, false)],
     ]
+    /// A cookie on each provider's domain that its sign-out leaves behind.
+    private static let leftover: [String: (String, String)] = [
+        "google": ("NID", ".google.com"), "microsoft": ("fpc", "login.microsoftonline.com"), "github": ("_gh_sess", "github.com"),
+    ]
     /// Cookies no provider tracks; they must stay in the space that set them.
     private static let untracked: [(name: String, domain: String)] = [("NID", ".google.com"), ("site", "example.com")]
 
@@ -161,6 +165,11 @@ final class FuzzTests: XCTestCase {
             await set(specs[Int(rng.next() % UInt64(specs.count))])
             return "rotation of a \(provider) cookie in \(space)"
         case 14..<18:
+            // A real sign-out leaves the provider's other cookies; only a tracking-prevention wipe
+            // removes everything on its domains, and that isn't a sign-out.
+            let (name, domain) = Self.leftover[provider]!
+            await store.httpCookieStore.setCookie(cookie(name, "noise-\(space).\(counter)", domain,
+                                                         expires: Date().addingTimeInterval(3600)))
             for c in await store.httpCookieStore.allCookies() where specs.contains(where: { $0.name == c.name }) && ownedBy(provider, c) {
                 await store.httpCookieStore.deleteCookie(c)
                 if shared { model[account]?[CookieRecord(c).key] = nil }

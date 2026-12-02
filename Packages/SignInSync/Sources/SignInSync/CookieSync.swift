@@ -315,6 +315,7 @@ public final class CookieSync: ObservableObject {
         var merged = before
         var removed = Set<String>()
         var changedIn: [String] = []
+        var purged: [String] = []
         var currents: [String: [String: CookieRecord]] = [:]
         // Cookie key → the newest change any space made to it since its last sync (nil: deleted).
         var newest: [String: (at: Date, record: CookieRecord?)] = [:]
@@ -326,6 +327,14 @@ public final class CookieSync: ObservableObject {
             let current = keyed(records(in: all, for: provider))
             currents[space.id] = current
             let base = baseline[space.id]?[provider.id] ?? [:]
+            if Self.wasPurged(provider, base: base, current: current, all: all) {
+                // WebKit's tracking prevention deletes all of a site's data in a space where the
+                // site is only ever loaded from other sites (Google in a space used for Azure
+                // DevOps). That isn't a sign-out: the space gets the account's cookies back below,
+                // and no other space loses them.
+                purged.append(space.name)
+                continue
+            }
             let times = changedAt[space.id] ?? [:]
             var touched = false
             // A change with no time (an adopted sign-in, a cookie that expired) loses to any
@@ -341,7 +350,10 @@ public final class CookieSync: ObservableObject {
             }
             if touched { changedIn.append(space.name) }
         }
-        guard !changedIn.isEmpty else { return }
+        guard !changedIn.isEmpty || !purged.isEmpty else { return }
+        if !purged.isEmpty {
+            note("\(purged.joined(separator: ", ")): WebKit cleared all \(provider.name) cookies (tracking prevention); restored \(label)")
+        }
         for (key, change) in newest {
             if let record = change.record {
                 merged[key] = record
@@ -377,6 +389,16 @@ public final class CookieSync: ObservableObject {
             note("\(label) changed in \(changedIn.joined(separator: ", ")): \(change.summary)"
                  + (others.isEmpty ? "" : " → \(others.joined(separator: ", "))"))
         }
+    }
+
+    /// Whether the store lost the provider's sign-in because WebKit removed all of the provider's
+    /// website data, not because a page signed out. A sign-out leaves the provider's other cookies
+    /// (Google's NID, Microsoft's fpc, GitHub's _gh_sess); tracking prevention, and clearing a
+    /// site's data, leave none on any of its domains.
+    static func wasPurged(_ provider: ProviderDef, base: [String: CookieRecord], current: [String: CookieRecord],
+                          all: [HTTPCookie]) -> Bool {
+        current.isEmpty && base.values.contains { !$0.isExpired }
+            && !all.contains { provider.owns(cookieDomain: $0.domain) }
     }
 
     /// Writes `want` into the store and deletes the keys in `removing`, and returns the keys it
