@@ -6,6 +6,15 @@
     <description>iSmith updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.5.3</title>
+      <pubDate>Wed, 02 Dec 2026 16:55:25 GMT</pubDate>
+      <sparkle:version>142</sparkle:version>
+      <sparkle:shortVersionString>1.5.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/newtro/iSmith/releases/tag/v1.5.3</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/newtro/iSmith/releases/download/v1.5.3/iSmith-1.5.3.zip" type="application/octet-stream" sparkle:edSignature="W5kxs21k+Gq4hVKB+EGvF2ezXXtH0LDY92udqQhEuWHDkZ1P5g8gYldZro/oI8+p8K38OHlohY5yK0Ht+c68Cw==" length="10611899"/>
+    </item>
+    <item>
       <title>Version 1.5.2</title>
       <pubDate>Sun, 25 Oct 2026 23:00:38 GMT</pubDate>
       <sparkle:version>140</sparkle:version>
