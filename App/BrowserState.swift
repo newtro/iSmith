@@ -99,6 +99,10 @@ final class BrowserState: NSObject, ObservableObject {
     static let loadedTabGrace: TimeInterval = 60
     /// Under memory pressure (a warning), background tabs not shown for this long are unloaded.
     static let pressureIdle: TimeInterval = 5 * 60
+    /// How much memory a tab's page holds (see PageMemory.swift); tests set their own.
+    var pageFootprint: (Tab) -> PageFootprint? = PageMemory.measure
+    /// Which Keep alive pages are loaded afresh when they grow large; tests set their own.
+    var recyclesWhenLarge: (URL?) -> Bool = KeepAlive.isAutomatic
     /// History older than this is removed at launch.
     static let historyKept: TimeInterval = 365 * 24 * 3600
 
@@ -245,6 +249,7 @@ final class BrowserState: NSObject, ObservableObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.hibernateIdleTabs(idleFor: self.hibernationIdleLimit)
+                self.recycleLargeKeepAliveTabs()
                 self.retryFailedLoads(networkReturned: false)
             }
         }

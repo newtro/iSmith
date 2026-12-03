@@ -82,6 +82,8 @@ final class Tab: ObservableObject, Identifiable {
     /// When the tab was last on screen, for hibernation.
     var lastShown = Date()
     let createdAt = Date()
+    /// When the tab's Keep alive page was last loaded afresh for having grown too large.
+    var recycledAt: Date?
     /// A load that failed in the background (no network): tried again later.
     var retryURL: URL?
     /// The host of the page last committed in the current web view, so a navigation that fails

@@ -116,9 +116,11 @@ extension BrowserState {
     /// a dialog or question waiting, or one using the camera or microphone or playing media.
     /// Beyond `maxLoadedBackgroundTabs` such tabs, the least recently shown are unloaded sooner,
     /// once they've been in the background for `loadedTabGrace`, so visiting every tab of a big
-    /// session doesn't keep every page in memory for half an hour.
+    /// session doesn't keep every page in memory for half an hour. The same goes for the largest
+    /// of them while ordinary pages hold more than `pageMemoryBudget` (`trimToMemoryBudget`).
     func hibernateIdleTabs(now: Date = Date(), idleFor limit: TimeInterval = BrowserState.hibernateAfter) {
         var loaded: [Tab] = []
+        var going = Set<UUID>()
         for window in windows {
             for tabs in window.spaces.values {
                 for tab in tabs.ordered {
@@ -130,6 +132,7 @@ extension BrowserState {
                     guard tab.webView != nil, canHibernate(tab) else { continue }
                     if now.timeIntervalSince(tab.lastShown) >= limit {
                         hibernate(tab)
+                        going.insert(tab.id)
                     } else if !mayNotify(tab) {
                         // A site allowed to notify keeps its half hour, so its notifications
                         // keep coming.
@@ -139,11 +142,16 @@ extension BrowserState {
             }
         }
         let extra = loaded.sorted { $0.lastShown > $1.lastShown }.dropFirst(Self.maxLoadedBackgroundTabs)
-        for tab in extra where now.timeIntervalSince(tab.lastShown) >= Self.loadedTabGrace { hibernate(tab) }
+        for tab in extra where now.timeIntervalSince(tab.lastShown) >= Self.loadedTabGrace {
+            hibernate(tab)
+            going.insert(tab.id)
+        }
+        // However few they are, the pages left may be heavy ones.
+        trimToMemoryBudget(loaded, going: going, now: now)
     }
 
     /// Unloads a background tab unless it's playing media (asked of WebKit first).
-    private func hibernate(_ tab: Tab) {
+    func hibernate(_ tab: Tab) {
         guard let webView = tab.webView else { return }
         webView.requestMediaPlaybackState { [weak self, weak tab, weak webView] state in
             MainActor.assumeIsolated {

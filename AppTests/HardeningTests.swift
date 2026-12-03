@@ -85,6 +85,110 @@ final class HardeningTests: XCTestCase {
         XCTAssertEqual(browser.hibernationIdleLimit, BrowserState.hibernateAfter, "back to normal")
     }
 
+    /// While ordinary pages hold more than the budget, the largest background tabs are unloaded
+    /// first; the two shown most recently, recent ones and Keep alive tabs stay.
+    func testLargestBackgroundTabsGoWhenPagesPassTheBudget() async throws {
+        let browser = wired.browser
+        let tabs = (0..<5).map { browser.openTab(in: wired.window, space: wired.spaceID, url: url($0), select: false) }
+        let kept = browser.openTab(in: wired.window, space: wired.spaceID, url: url(99), keepAlive: true, select: false)
+        let built = await eventually(timeout: 30) { tabs.allSatisfy { $0.webView != nil } && kept.webView != nil }
+        XCTAssertTrue(built)
+        let mb: UInt64 = 1 << 20
+        // 850 MB of background pages against a 500 MB budget; the Keep alive page doesn't count.
+        let sizes: [UUID: UInt64] = [tabs[0].id: 100 * mb, tabs[1].id: 300 * mb, tabs[2].id: 50 * mb,
+                                     tabs[3].id: 200 * mb, tabs[4].id: 200 * mb, kept.id: 900 * mb]
+        browser.pageFootprint = { tab in
+            sizes[tab.id].map { PageFootprint(pid: pid_t(1000 + (tabs.firstIndex { $0 === tab } ?? 50)), bytes: $0) }
+        }
+        let now = Date()
+        // tabs[3] and tabs[4] were shown last; the rest are past the grace period.
+        for (i, tab) in tabs.enumerated() { tab.lastShown = now.addingTimeInterval(-BrowserState.loadedTabGrace - Double(50 - i * 10)) }
+        kept.lastShown = now.addingTimeInterval(-BrowserState.loadedTabGrace - 100)
+
+        browser.hibernateIdleTabs(now: now)
+        let trimmed = await eventually { tabs[1].webView == nil && tabs[0].webView == nil }
+        XCTAssertTrue(trimmed, "the two largest tabs outside the two most recent were unloaded")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNotNil(tabs[2].webView, "450 MB is within the budget: nothing more goes")
+        XCTAssertNotNil(tabs[3].webView, "the two shown most recently stay")
+        XCTAssertNotNil(tabs[4].webView)
+        XCTAssertNotNil(kept.webView, "Keep alive stays")
+
+        // Within the budget, nothing is unloaded.
+        browser.hibernateIdleTabs(now: now)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(tabs.filter { $0.webView != nil }.count, 3)
+    }
+
+    /// A Keep alive page that has grown large is loaded afresh in a new web view once it has
+    /// been off screen and untouched for a while, and then left alone for an hour.
+    func testLargeKeepAliveTabIsRecycled() async throws {
+        let browser = wired.browser
+        let kept = browser.openTab(in: wired.window, space: wired.spaceID, url: url(1), keepAlive: true, select: false)
+        let small = browser.openTab(in: wired.window, space: wired.spaceID, url: url(2), keepAlive: true, select: false)
+        let loaded = await eventually(timeout: 30) {
+            [kept, small].allSatisfy { $0.webView?.url != nil && $0.webView?.isLoading == false }
+        }
+        XCTAssertTrue(loaded)
+        let first = try XCTUnwrap(kept.webView)
+        let smallView = try XCTUnwrap(small.webView)
+        browser.pageFootprint = { tab in
+            PageFootprint(pid: tab === kept ? 1 : 2, bytes: tab === kept ? BrowserState.keepAliveRecycleSize + 1 : 100 << 20)
+        }
+        let now = Date()
+
+        // A page you set to Keep alive yourself is never reloaded.
+        kept.lastShown = now.addingTimeInterval(-BrowserState.keepAliveRecycleIdle - 60)
+        browser.recycleLargeKeepAliveTabs(now: now)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(kept.webView === first, "only automatic Keep alive pages are reloaded")
+        browser.recyclesWhenLarge = { _ in true }
+
+        // Typed in since it loaded: it waits two hours without input, not ten minutes.
+        (first as? BrowserWebView)?.editedSinceLoad = true
+        first.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)))
+        browser.recycleLargeKeepAliveTabs(now: now.addingTimeInterval(BrowserState.keepAliveRecycleIdle + 60))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(kept.webView === first, "an edited page isn't reloaded ten minutes after a click")
+        (first as? BrowserWebView)?.editedSinceLoad = false
+        let later = now.addingTimeInterval(BrowserState.keepAliveRecycleIdle + 60)
+
+        // Shown a moment ago: left alone.
+        kept.lastShown = later
+        small.lastShown = later.addingTimeInterval(-BrowserState.keepAliveRecycleIdle - 60)
+        browser.recycleLargeKeepAliveTabs(now: later)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(kept.webView === first, "a tab shown recently isn't reloaded")
+
+        kept.lastShown = later.addingTimeInterval(-BrowserState.keepAliveRecycleIdle - 60)
+        browser.recycleLargeKeepAliveTabs(now: later)
+        let recycled = await eventually(timeout: 30) {
+            kept.webView != nil && kept.webView !== first && kept.webView?.url == self.url(1) && kept.webView?.isLoading == false
+        }
+        XCTAssertTrue(recycled, "the large page came back in a new web view, where it was")
+        XCTAssertEqual(kept.appliedKeepAlive, true)
+        XCTAssertTrue(small.webView === smallView, "a small Keep alive page is left alone")
+
+        // Still large a minute later: not again within the hour.
+        let second = try XCTUnwrap(kept.webView)
+        kept.lastShown = later.addingTimeInterval(-BrowserState.keepAliveRecycleIdle - 60)
+        browser.recycleLargeKeepAliveTabs(now: later.addingTimeInterval(60))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertTrue(kept.webView === second)
+    }
+
+    /// The real measurement: a loaded page's process has a footprint.
+    func testALoadedPageHasAFootprint() async throws {
+        let tab = wired.browser.openTab(in: wired.window, space: wired.spaceID, url: url(1), select: true)
+        let loaded = await eventually(timeout: 30) { tab.webView?.url != nil && tab.webView?.isLoading == false }
+        XCTAssertTrue(loaded)
+        let page = try XCTUnwrap(PageMemory.measure(tab))
+        XCTAssertGreaterThan(page.pid, 0)
+        XCTAssertGreaterThan(page.bytes, 1 << 20)
+    }
+
     /// Two builds for one tab overlapping (a tab moved again while its store opened): only the
     /// newer makes a web view, and the tab counts as building until it has.
     func testOverlappingBuildsMakeOneWebView() async throws {
