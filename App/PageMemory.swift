@@ -45,8 +45,15 @@ extension BrowserState {
     /// back and forth between a few heavy pages doesn't reload them each time.
     static let budgetExemptTabs = 2
     /// A Keep alive page this large is loaded afresh when nobody is using it: mail and chat
-    /// pages grow for as long as they stay open.
-    static let keepAliveRecycleSize: UInt64 = 600 << 20
+    /// pages grow for as long as they stay open. (Outlook settles near 500 MB within minutes of
+    /// loading, so anything lower reloads it for nothing.)
+    static let keepAliveRecycleSize: UInt64 = 1024 << 20
+    /// No page should need this much. In the background it's unloaded at once; on screen, a bar
+    /// offers to reload it.
+    static let runawayPageSize: UInt64 = 1536 << 20
+    /// "Not Now" on that bar holds for this long.
+    static let runawayAskGap: TimeInterval = 30 * 60
+    static let runawayPromptKey = "memory"
     /// It has been off screen and untouched for this long first.
     static let keepAliveRecycleIdle: TimeInterval = 10 * 60
     /// A page typed in since it loaded waits this long without a click or key instead: mail
@@ -83,6 +90,52 @@ extension BrowserState {
         }
     }
 
+    // MARK: - Runaway pages
+
+    /// Deals with any page holding more than `runawayPageSize`: a background tab that can be
+    /// unloaded is, whatever the budget would have spared; the tab on screen gets a bar offering
+    /// to reload it (a reload you didn't ask for could lose your place or your work).
+    func checkRunawayPages(now: Date = Date()) {
+        for tab in windows.flatMap(\.allTabs) where tab.webView != nil && !tab.isBuilding {
+            let bar = tab.prompts.first { $0.key == Self.runawayPromptKey }
+            // The bar is for the page on screen; in the background it would only keep the tab
+            // loaded (a tab with a question waiting isn't unloaded).
+            if let bar, !isVisible(tab) { answer(bar, .dismissed, in: tab) }
+            guard let page = pageFootprint(tab), page.bytes >= Self.runawayPageSize else { continue }
+            guard isVisible(tab) else {
+                if canHibernate(tab) {
+                    NSLog("iSmith: \(tab.url?.host ?? "a tab") holds \(page.bytes >> 20) MB; unloading it")
+                    hibernate(tab)
+                }
+                continue
+            }
+            if bar != nil { continue }
+            if let asked = tab.memoryAskedAt, now.timeIntervalSince(asked) < Self.runawayAskGap { continue }
+            tab.memoryAskedAt = now
+            Diagnostics.log("memory tab=\(Diagnostics.id(tab)) \(Diagnostics.page(tab.url)) mb=\(page.bytes >> 20)")
+            let size = String(format: "%.1f GB", Double(page.bytes) / Double(1 << 30))
+            ask(SitePrompt(key: Self.runawayPromptKey, symbol: "memorychip",
+                           message: "This page is using \(size) of memory. Reloading it frees that.",
+                           allowTitle: "Reload", denyTitle: "Not Now") { [weak self, weak tab] answer in
+                guard let self, let tab, answer != .dismissed else { return }
+                // "Not Now" holds from the click, however long the bar was up.
+                tab.memoryAskedAt = Date()
+                if answer != .deny { self.reloadInNewProcess(tab) }
+            }, in: tab)
+        }
+    }
+
+    /// Loads the tab's page again in a new web view, so the old process and all it held go.
+    func reloadInNewProcess(_ tab: Tab) {
+        guard let webView = tab.webView, let (_, tabs) = owner(of: tab), !tab.isBuilding else { return }
+        notifications.forget(webView)
+        passwords?.forget(webView)
+        passwordUI.webViewChanged(webView)
+        tab.unload()
+        ensureLoaded(tab, space: tabs.spaceID)
+        scheduleRefresh()
+    }
+
     // MARK: - Keep alive recycling
 
     /// Loads afresh every Keep alive page that has grown past `keepAliveRecycleSize` while nobody
@@ -102,7 +155,9 @@ extension BrowserState {
         guard let webView = tab.webView, tab.keepAlive, tab.appliedKeepAlive == true, recyclesWhenLarge(webView.url ?? tab.url),
               !tab.isBuilding, !webView.isLoading,
               !tab.crashed, !isLinked(tab), !agentRecentlyUsed(tab, now: now),
-              tab.pendingDialogs.isEmpty, !tab.showingDialog, tab.prompts.isEmpty, tab.passwordOffer == nil,
+              tab.pendingDialogs.isEmpty, !tab.showingDialog, tab.passwordOffer == nil,
+              // The memory bar itself (on a page selected in a window nobody can see) doesn't count.
+              tab.prompts.allSatisfy({ $0.key == Self.runawayPromptKey }),
               webView.cameraCaptureState == .none, webView.microphoneCaptureState == .none else { return false }
         if let recycled = tab.recycledAt, now.timeIntervalSince(recycled) < Self.keepAliveRecycleGap { return false }
         if isOnScreen(tab) { return false }
@@ -128,16 +183,11 @@ extension BrowserState {
             MainActor.assumeIsolated {
                 // Asked again: the answer came a moment later, and the tab may be on screen by now.
                 guard let self, let tab, let webView, tab.webView === webView, state != .playing,
-                      let (_, tabs) = self.owner(of: tab), self.canRecycle(tab, now: now) else { return }
+                      self.owner(of: tab) != nil, self.canRecycle(tab, now: now) else { return }
                 NSLog("iSmith: reloading \(tab.url?.host ?? "a Keep alive tab") in a new process (\(bytes >> 20) MB)")
                 Diagnostics.log("recycle tab=\(Diagnostics.id(tab)) \(Diagnostics.page(tab.url)) mb=\(bytes >> 20)")
                 tab.recycledAt = now
-                self.notifications.forget(webView)
-                self.passwords?.forget(webView)
-                self.passwordUI.webViewChanged(webView)
-                tab.unload()
-                self.ensureLoaded(tab, space: tabs.spaceID)
-                self.scheduleRefresh()
+                self.reloadInNewProcess(tab)
             }
         }
     }

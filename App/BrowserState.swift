@@ -250,6 +250,7 @@ final class BrowserState: NSObject, ObservableObject {
                 guard let self else { return }
                 self.hibernateIdleTabs(idleFor: self.hibernationIdleLimit)
                 self.recycleLargeKeepAliveTabs()
+                self.checkRunawayPages()
                 self.retryFailedLoads(networkReturned: false)
             }
         }

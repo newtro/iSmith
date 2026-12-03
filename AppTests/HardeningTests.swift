@@ -179,6 +179,86 @@ final class HardeningTests: XCTestCase {
         XCTAssertTrue(kept.webView === second)
     }
 
+    /// A page holding more than `runawayPageSize`: unloaded at once in the background (even one
+    /// of the two shown most recently); on screen, a bar offers a reload, which makes a new web
+    /// view, and "Not Now" holds for half an hour.
+    func testRunawayPagesAreUnloadedOrOfferAReload() async throws {
+        let browser = wired.browser
+        let background = browser.openTab(in: wired.window, space: wired.spaceID, url: url(1), select: false)
+        let shown = browser.openTab(in: wired.window, space: wired.spaceID, url: url(2), select: true)
+        let small = browser.openTab(in: wired.window, space: wired.spaceID, url: url(3), select: false)
+        let loaded = await eventually(timeout: 30) {
+            [background, shown, small].allSatisfy { $0.webView?.url != nil && $0.webView?.isLoading == false }
+        }
+        XCTAssertTrue(loaded)
+        let first = try XCTUnwrap(shown.webView)
+        browser.pageFootprint = { tab in
+            PageFootprint(pid: tab === small ? 3 : tab === shown ? 2 : 1, bytes: tab === small ? 100 << 20 : BrowserState.runawayPageSize + 1)
+        }
+        let now = Date()
+        background.lastShown = now
+        browser.checkRunawayPages(now: now)
+        let unloaded = await eventually { background.webView == nil }
+        XCTAssertTrue(unloaded, "a runaway page in the background is unloaded, however recently it was shown")
+        XCTAssertNotNil(small.webView)
+        XCTAssertTrue(shown.webView === first, "the page on screen isn't reloaded unasked")
+        let bar = try XCTUnwrap(shown.prompts.first { $0.key == BrowserState.runawayPromptKey })
+        XCTAssertTrue(bar.message.contains("1.5 GB"), bar.message)
+
+        // Not Now: no second bar for half an hour, then it asks again.
+        browser.checkRunawayPages(now: now.addingTimeInterval(BrowserState.runawayAskGap + 60))
+        XCTAssertEqual(shown.prompts.count, 1, "an unanswered bar isn't asked again")
+        browser.answer(bar, .deny, in: shown)
+        browser.checkRunawayPages(now: Date().addingTimeInterval(60))
+        XCTAssertTrue(shown.prompts.isEmpty)
+        XCTAssertTrue(shown.webView === first)
+        browser.checkRunawayPages(now: Date().addingTimeInterval(BrowserState.runawayAskGap + 60))
+        let again = try XCTUnwrap(shown.prompts.first { $0.key == BrowserState.runawayPromptKey })
+
+        // Left for another tab with the bar up: the bar goes, so the tab can be unloaded.
+        browser.selectTab(small.id, in: wired.tabs)
+        browser.pageFootprint = { _ in PageFootprint(pid: 9, bytes: 100 << 20) }
+        browser.checkRunawayPages(now: now)
+        XCTAssertTrue(shown.prompts.isEmpty, "a bar in a background tab is dismissed, without reloading")
+        XCTAssertTrue(shown.webView === first)
+        browser.selectTab(shown.id, in: wired.tabs)
+        browser.pageFootprint = { _ in PageFootprint(pid: 2, bytes: BrowserState.runawayPageSize + 1) }
+        shown.memoryAskedAt = nil
+        browser.checkRunawayPages(now: now)
+        let again2 = try XCTUnwrap(shown.prompts.first { $0.key == BrowserState.runawayPromptKey })
+
+        // Reload: the page comes back in a new web view.
+        XCTAssertFalse(again === again2)
+        browser.answer(again2, .allow, in: shown)
+        let reloaded = await eventually(timeout: 30) {
+            shown.webView != nil && shown.webView !== first && shown.webView?.url == self.url(2) && shown.webView?.isLoading == false
+        }
+        XCTAssertTrue(reloaded)
+    }
+
+    /// Closing or unloading a tab ends its page's process at once, rather than leaving WebKit to
+    /// keep it (and its memory) for a later page.
+    func testClosingOrUnloadingATabEndsItsProcess() async throws {
+        let browser = wired.browser
+        // A named host: WebKit only keeps processes for sites with a domain, not for 127.0.0.1.
+        func site(_ n: Int) -> URL { URL(string: "http://localhost:\(server.port)/page.html?\(n)")! }
+        let closing = browser.openTab(in: wired.window, space: wired.spaceID, url: site(1), select: false)
+        let unloading = browser.openTab(in: wired.window, space: wired.spaceID, url: site(2), select: false)
+        let staying = browser.openTab(in: wired.window, space: wired.spaceID, url: site(3), select: false)
+        let loaded = await eventually(timeout: 30) {
+            [closing, unloading, staying].allSatisfy { $0.webView?.url != nil && $0.webView?.isLoading == false }
+        }
+        XCTAssertTrue(loaded)
+        let pids = try [closing, unloading, staying].map { try XCTUnwrap(PageMemory.processID(of: try XCTUnwrap($0.webView))) }
+        XCTAssertEqual(Set(pids).count, 3, "each tab has its own process")
+        browser.closeTab(closing.id, in: wired.tabs)
+        unloading.unload()
+        let ended = await eventually(timeout: 10) { kill(pids[0], 0) != 0 && kill(pids[1], 0) != 0 }
+        XCTAssertTrue(ended, "the closed and the unloaded tab's processes are gone")
+        XCTAssertEqual(kill(pids[2], 0), 0, "another tab's process is untouched")
+        XCTAssertEqual(staying.webView.flatMap(PageMemory.processID), pids[2])
+    }
+
     /// The real measurement: a loaded page's process has a footprint.
     func testALoadedPageHasAFootprint() async throws {
         let tab = wired.browser.openTab(in: wired.window, space: wired.spaceID, url: url(1), select: true)

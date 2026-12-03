@@ -84,6 +84,8 @@ final class Tab: ObservableObject, Identifiable {
     let createdAt = Date()
     /// When the tab's Keep alive page was last loaded afresh for having grown too large.
     var recycledAt: Date?
+    /// When the tab last showed the bar about a page using too much memory.
+    var memoryAskedAt: Date?
     /// A load that failed in the background (no network): tried again later.
     var retryURL: URL?
     /// The host of the page last committed in the current web view, so a navigation that fails
