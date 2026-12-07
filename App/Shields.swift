@@ -169,7 +169,10 @@ extension BrowserState {
                     // Other tabs of the site reload only when nothing would be lost: not a Keep
                     // alive tab (Outlook, a Teams call), a popup or its opener mid-sign-in, or a
                     // page with unsaved edits. Those get the new setting on their next load.
-                    if webView === clicked || self.canReloadForShield(webView) { webView.reload() }
+                    if webView === clicked || self.canReloadForShield(webView) {
+                        self.owner(of: webView)?.2.reloadLoop.reset()
+                        webView.reload()
+                    }
                 }
             }
         }

@@ -21,14 +21,17 @@ final class WiredBrowser {
     private let defaultsSuite = "iSmithTests.\(UUID().uuidString)"
 
     /// `extraSpaces` are more space ids after "fixture", each with its own store.
-    init(extraSpaces: [String] = [], blocking: ((URL) throws -> BlockingController?)? = nil) throws {
+    /// `identity` is the config's sign-in part (providers, accounts and which are shared), as JSON
+    /// members; none by default.
+    init(extraSpaces: [String] = [], identity: String = #""providers":[],"accounts":[],"shared":{}"#,
+         blocking: ((URL) throws -> BlockingController?)? = nil) throws {
         dir = FileManager.default.temporaryDirectory.appendingPathComponent("iSmithWiring-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let spaces = ([spaceID] + extraSpaces).enumerated().map { index, id in
             #"{"id":"\#(id)","name":"\#(id.capitalized)","color":\#(index),"storeID":"\#(UUID().uuidString)","bindings":{},"home":""}"#
         }
         let config = """
-            {"version":2,"providers":[],"accounts":[],"shared":{},
+            {"version":2,\(identity),
              "spaces":[\(spaces.joined(separator: ","))]}
             """
         try Data(config.utf8).write(to: dir.appendingPathComponent("config.json"))

@@ -169,6 +169,7 @@ extension BrowserState: WKNavigationDelegate {
     /// - App links (msteams:, mailto:, …) go to their apps, after asking once per scheme.
     /// - ⌘-click and middle click open a background tab.
     /// - `<a download>` downloads.
+    /// - A page that keeps loading itself is stopped (`stopsReloadLoop`).
     /// - A tab following a link or redirect to a Keep alive page (Outlook, Teams, Gmail) gets a new
     ///   web view with that policy, which loads the same request; WebKit reads the policy only when
     ///   a web view is created. Form posts can't be replayed safely, so they go ahead and the
@@ -183,6 +184,8 @@ extension BrowserState: WKNavigationDelegate {
             return
         }
         if navigationAction.shouldPerformDownload { return decisionHandler(.download) }
+        // A page loading itself over and over (a sign-in the provider keeps rejecting) is stopped.
+        if stopsReloadLoop(navigationAction, in: webView) { return decisionHandler(.cancel) }
         if navigationAction.targetFrame?.isMainFrame == true, let (_, _, tab) = owner(of: webView) {
             // Going back or forward, reloading, or restoring a tab isn't a new visit in history.
             tab.lastNavigationType = navigationAction.navigationType
@@ -375,6 +378,7 @@ extension BrowserState {
     func reloadAfterCrash(_ tab: Tab) {
         tab.crashed = false
         guard let webView = tab.webView else { return }
+        tab.reloadLoop.reset()
         if webView.url != nil { webView.reload() } else if let url = tab.url { webView.load(URLRequest(url: url)) }
     }
 

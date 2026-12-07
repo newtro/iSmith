@@ -224,6 +224,7 @@ extension BrowserState {
     func retryFailedLoads(networkReturned: Bool) {
         for tab in windows.flatMap(\.allTabs) {
             guard let webView = tab.webView else { continue }
+            if tab.retryURL != nil || tab.certificateProblem != nil { tab.reloadLoop.reset() }
             if let url = tab.retryURL {
                 tab.retryURL = nil
                 webView.load(URLRequest(url: url))

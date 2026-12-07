@@ -200,6 +200,7 @@ final class BrowserState: NSObject, ObservableObject {
         sync.bindingChanged = { [weak self] def in
             self?.space(def.id)?.def = def
         }
+        sync.noted = { Diagnostics.log("sync \($0)") }
         passwordUI.browser = self
         passwords?.delegate = passwordUI
         blockingObservers = observeBlocking()
@@ -497,6 +498,7 @@ final class BrowserState: NSObject, ObservableObject {
                 // Only pages still showing in a tab of this space: one closed, moved or rebuilt
                 // meanwhile stays closed.
                 guard let url, tab.webView === webView, self.owner(of: tab)?.1.spaceID == id else { continue }
+                tab.reloadLoop.reset() // a new account: a page stopped for looping gets its try
                 webView.load(URLRequest(url: url))
             }
         }
@@ -698,6 +700,7 @@ final class BrowserState: NSObject, ObservableObject {
     /// Loads what was typed in the address bar. A page that needs a different Keep alive policy
     /// (opening Outlook in an ordinary tab) gets a new web view first, keeping the tab's history.
     func navigate(_ tab: Tab, in tabs: SpaceTabs, to url: URL, typed: Bool = false) {
+        tab.reloadLoop.reset() // asked for: not a round of a reload loop
         if typed {
             tab.typed = (url, Date())
             // Somewhere else now: a later move to another space says nothing about the link it came from.
@@ -859,6 +862,7 @@ final class BrowserState: NSObject, ObservableObject {
     /// longer fit together (a stale module leaves the page blank).
     func reload(_ tab: Tab, in tabs: SpaceTabs, ignoringCache: Bool = false) {
         guard let webView = tab.webView else { return ensureLoaded(tab, space: tabs.spaceID) }
+        tab.reloadLoop.reset() // asked for: not a round of a reload loop
         if ignoringCache { webView.reloadFromOrigin() } else { webView.reload() }
     }
 

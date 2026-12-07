@@ -88,6 +88,8 @@ final class Tab: ObservableObject, Identifiable {
     var memoryAskedAt: Date?
     /// A load that failed in the background (no network): tried again later.
     var retryURL: URL?
+    /// Counts the page loading itself over and over, to stop a reload loop.
+    var reloadLoop = ReloadLoopDetector()
     /// The host of the page last committed in the current web view, so a navigation that fails
     /// before committing puts that page's blocking setting back (Blocking INTEGRATION.md §4).
     var committedHost: String?
@@ -135,6 +137,8 @@ final class Tab: ObservableObject, Identifiable {
         let old = detachWebView()
         old.map(Self.close)
         self.webView = webView
+        // A new web view starts counting afresh (and has no bar about the old one's loop).
+        reloadLoop.reset()
         appliedKeepAlive = keepAlive
         committedHost = nil
         cachedHistory = nil

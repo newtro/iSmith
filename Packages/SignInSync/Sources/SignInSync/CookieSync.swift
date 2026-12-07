@@ -58,6 +58,9 @@ public final class CookieSync: ObservableObject {
 
     /// Lets the browser refresh a space's state when sync changes its bindings.
     public var bindingChanged: ((SpaceDef) -> Void)?
+    /// Every log line as it's written, for the app's diagnostics log (the system log redacts
+    /// `NSLog` text in release builds).
+    public var noted: ((String) -> Void)?
 
     public init(vault: Vault, config: Config) {
         self.vault = vault
@@ -496,6 +499,7 @@ public final class CookieSync: ObservableObject {
         log.append(LogLine(text: text))
         if log.count > 300 { log.removeFirst(log.count - 300) }
         NSLog("iSmith sync: \(text)")
+        noted?(text)
     }
 }
 
